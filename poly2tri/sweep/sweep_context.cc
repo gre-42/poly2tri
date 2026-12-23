@@ -29,6 +29,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #include "sweep_context.h"
+#include "../point_exception.hpp"
 #include <algorithm>
 #include "advancing_front.h"
 
@@ -42,6 +43,10 @@ SweepContext::SweepContext(std::vector<Point*> polyline) : points_(std::move(pol
   af_middle_(nullptr),
   af_tail_(nullptr)
 {
+  point_set_ = std::unordered_set<Point*>(points_.begin(), points_.end());
+  if (point_set_.size() != points_.size()) {
+    throw std::runtime_error("Triangulation outline contains duplicate points");
+  }
   InitEdges(points_);
 }
 
@@ -57,7 +62,7 @@ void SweepContext::AddHole(const std::vector<Point*>& polyline)
 
 void SweepContext::AddPoint(Point* point) {
   if (!point_set_.insert(point).second) {
-    throw std::runtime_error("Point already exists");
+    throw PointException(*point, "Point already exists");
   }
   points_.push_back(point);
 }
@@ -127,7 +132,9 @@ Node* SweepContext::LocateNode(const Point& point)
 
 void SweepContext::CreateAdvancingFront()
 {
-
+  if (points_.size() < 3) {
+    throw std::runtime_error("Not enough points to create advancing front");
+  }
   // Initial triangle
   Triangle* triangle = new Triangle(*points_[0], *head_, *tail_);
 

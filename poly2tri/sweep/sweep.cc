@@ -31,6 +31,8 @@
 #include "sweep.h"
 #include "sweep_context.h"
 #include "advancing_front.h"
+#include "../edge_exception.hpp"
+#include "../point_exception.hpp"
 #include "../common/utils.h"
 
 #include <cassert>
@@ -55,7 +57,7 @@ void Sweep::SweepPoints(SweepContext& tcx)
     Point& point = *tcx.GetPoint(i);
     Node* node = &PointEvent(tcx, point);
     for (auto& j : point.edge_list) {
-      EdgeEvent(tcx, j, node);
+      EdgeEvent(tcx, j, node, 0);
     }
   }
 }
@@ -65,14 +67,15 @@ void Sweep::FinalizationPolygon(SweepContext& tcx)
   // Get an Internal triangle to start with
   Triangle* t = tcx.front()->head()->next->triangle;
   Point* p = tcx.front()->head()->next->point;
-  while (t && !t->GetConstrainedEdgeCW(*p)) {
+  while (!t->GetConstrainedEdgeCW(*p)) {
     t = t->NeighborCCW(*p);
+    if (t == nullptr) {
+      throw PointException(*p, "FinalizationPolygon could not find NeighborCCW");
+    }
   }
 
   // Collect interior triangles constrained by edges
-  if (t) {
-    tcx.MeshClean(*t);
-  }
+  tcx.MeshClean(*t);
 }
 
 Node& Sweep::PointEvent(SweepContext& tcx, Point& point)
@@ -98,7 +101,7 @@ Node& Sweep::PointEvent(SweepContext& tcx, Point& point)
   return new_node;
 }
 
-void Sweep::EdgeEvent(SweepContext& tcx, Edge* edge, Node* node)
+void Sweep::EdgeEvent(SweepContext& tcx, Edge* edge, Node* node, unsigned int recursion)
 {
   tcx.edge_event.constrained_edge = edge;
   tcx.edge_event.right = (edge->p->x > edge->q->x);
@@ -111,10 +114,10 @@ void Sweep::EdgeEvent(SweepContext& tcx, Edge* edge, Node* node)
   // TODO: integrate with flip process might give some better performance
   //       but for now this avoid the issue with cases that needs both flips and fills
   FillEdgeEvent(tcx, edge, node);
-  EdgeEvent(tcx, *edge->p, *edge->q, node->triangle, *edge->q);
+  EdgeEvent(tcx, *edge->p, *edge->q, node->triangle, *edge->q, recursion + 1);
 }
 
-void Sweep::EdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* triangle, Point& point)
+void Sweep::EdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* triangle, Point& point, unsigned int recursion)
 {
   if (triangle == nullptr) {
     throw std::runtime_error("EdgeEvent - null triangle");
@@ -132,9 +135,9 @@ void Sweep::EdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* triangl
       // not change the given constraint and just keep a variable for the new constraint
       tcx.edge_event.constrained_edge->q = p1;
       triangle = triangle->NeighborAcross(point);
-      EdgeEvent(tcx, ep, *p1, triangle, *p1);
+      EdgeEvent(tcx, ep, *p1, triangle, *p1, recursion + 1);
     } else {
-      throw std::runtime_error("EdgeEvent - collinear points not supported");
+      throw PointException(ep, "EdgeEvent - collinear points not supported");
     }
     return;
   }
@@ -148,9 +151,9 @@ void Sweep::EdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* triangl
       // not change the given constraint and just keep a variable for the new constraint
       tcx.edge_event.constrained_edge->q = p2;
       triangle = triangle->NeighborAcross(point);
-      EdgeEvent(tcx, ep, *p2, triangle, *p2);
+      EdgeEvent(tcx, ep, *p2, triangle, *p2, recursion + 1);
     } else {
-      throw std::runtime_error("EdgeEvent - collinear points not supported");
+      throw PointException(ep, "EdgeEvent - collinear points not supported");
     }
     return;
   }
@@ -163,11 +166,11 @@ void Sweep::EdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* triangl
     } else {
       triangle = triangle->NeighborCW(point);
     }
-    EdgeEvent(tcx, ep, eq, triangle, point);
+    EdgeEvent(tcx, ep, eq, triangle, point, recursion + 1);
   } else {
     // This triangle crosses constraint so lets flippin start!
     assert(triangle);
-    FlipEdgeEvent(tcx, ep, eq, triangle, point);
+    FlipEdgeEvent(tcx, ep, eq, triangle, point, recursion + 1);
   }
 }
 
@@ -740,13 +743,15 @@ void Sweep::FillLeftConcaveEdgeEvent(SweepContext& tcx, Edge* edge, Node& node)
   }
 }
 
-void Sweep::FlipEdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* t, Point& p)
+void Sweep::FlipEdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* t, Point& p, unsigned int recursion)
 {
+  if (recursion > 1000) {
+    throw EdgeException(ep, eq, "FlipEdgeEvent recursion depth exceeded");
+  }
   assert(t);
   Triangle* ot_ptr = t->NeighborAcross(p);
-  if (ot_ptr == nullptr)
-  {
-    throw std::runtime_error("FlipEdgeEvent - null neighbor across");
+  if (ot_ptr == nullptr) {
+    throw EdgeException(ep, eq, "FlipEdgeEvent - null neighbor across");
   }
   Triangle& ot = *ot_ptr;
   Point& op = *ot.OppositePoint(*t, p);
@@ -769,12 +774,12 @@ void Sweep::FlipEdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle* t, 
     } else {
       Orientation o = Orient2d(eq, op, ep);
       t = &NextFlipTriangle(tcx, (int)o, *t, ot, p, op);
-      FlipEdgeEvent(tcx, ep, eq, t, p);
+      FlipEdgeEvent(tcx, ep, eq, t, p, recursion + 1);
     }
   } else {
     Point& newP = NextFlipPoint(ep, eq, ot, op);
-    FlipScanEdgeEvent(tcx, ep, eq, *t, ot, newP);
-    EdgeEvent(tcx, ep, eq, t, p);
+    FlipScanEdgeEvent(tcx, ep, eq, *t, ot, newP, recursion + 1);
+    EdgeEvent(tcx, ep, eq, t, p, recursion + 1);
   }
 }
 
@@ -808,26 +813,26 @@ Point& Sweep::NextFlipPoint(Point& ep, Point& eq, Triangle& ot, Point& op)
     // Left
     return *ot.PointCW(op);
   }
-  throw std::runtime_error("[Unsupported] Opposing point on constrained edge");
+  throw EdgeException(ep, eq, "[Unsupported] Opposing point on constrained edge");
 }
 
 void Sweep::FlipScanEdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle& flip_triangle,
-                              Triangle& t, Point& p)
+                              Triangle& t, Point& p, unsigned int recursion)
 {
   Triangle* ot_ptr = t.NeighborAcross(p);
   if (ot_ptr == nullptr) {
-    throw std::runtime_error("FlipScanEdgeEvent - null neighbor across");
+    throw EdgeException(ep, eq, "FlipScanEdgeEvent - null neighbor across");
   }
 
   Point* op_ptr = ot_ptr->OppositePoint(t, p);
   if (op_ptr == nullptr) {
-    throw std::runtime_error("FlipScanEdgeEvent - null opposing point");
+    throw EdgeException(ep, eq, "FlipScanEdgeEvent - null opposing point");
   }
 
   Point* p1 = flip_triangle.PointCCW(eq);
   Point* p2 = flip_triangle.PointCW(eq);
   if (p1 == nullptr || p2 == nullptr) {
-    throw std::runtime_error("FlipScanEdgeEvent - null on either of points");
+    throw EdgeException(ep, eq, "FlipScanEdgeEvent - null on either of points");
   }
 
   Triangle& ot = *ot_ptr;
@@ -835,7 +840,7 @@ void Sweep::FlipScanEdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle&
 
   if (InScanArea(eq, *p1, *p2, op)) {
     // flip with new edge op->eq
-    FlipEdgeEvent(tcx, eq, op, &ot, op);
+    FlipEdgeEvent(tcx, eq, op, &ot, op, recursion + 1);
     // TODO: Actually I just figured out that it should be possible to
     //       improve this by getting the next ot and op before the the above
     //       flip and continue the flipScanEdgeEvent here
@@ -845,7 +850,7 @@ void Sweep::FlipScanEdgeEvent(SweepContext& tcx, Point& ep, Point& eq, Triangle&
     // so it will have to wait.
   } else {
     Point& newP = NextFlipPoint(ep, eq, ot, op);
-    FlipScanEdgeEvent(tcx, ep, eq, flip_triangle, ot, newP);
+    FlipScanEdgeEvent(tcx, ep, eq, flip_triangle, ot, newP, recursion + 1);
   }
 }
 

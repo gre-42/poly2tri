@@ -30,6 +30,8 @@
  */
 #include "shapes.h"
 
+#include "../edge_exception.hpp"
+#include "../point_exception.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -62,7 +64,7 @@ void Triangle::MarkNeighbor(Point* p1, Point* p2, Triangle* t)
   else if ((p1 == points_[0] && p2 == points_[1]) || (p1 == points_[1] && p2 == points_[0]))
     neighbors_[2] = t;
   else
-    assert(0);
+    throw EdgeException{*p1, *p2, "Could not mark neighbor"};
 }
 
 // Exhaustive search to update neighbor pointers
@@ -138,7 +140,7 @@ void Triangle::Legalize(Point& point)
   points_[2] = &point;
 }
 
-// Legalize triagnle by rotating clockwise around oPoint
+// Legalize triangle by rotating clockwise around oPoint
 void Triangle::Legalize(Point& opoint, Point& npoint)
 {
   if (&opoint == points_[0]) {
@@ -154,7 +156,7 @@ void Triangle::Legalize(Point& opoint, Point& npoint)
     points_[2] = points_[1];
     points_[1] = &npoint;
   } else {
-    assert(0);
+    throw EdgeException{ opoint, npoint, "Could not legalize triangle" };
   }
 }
 
@@ -167,8 +169,7 @@ int Triangle::Index(const Point* p)
   } else if (p == points_[2]) {
     return 2;
   }
-  assert(0);
-  return -1;
+  throw PointException{ *p, "Could not determine point index" };
 }
 
 int Triangle::EdgeIndex(const Point* p1, const Point* p2)
@@ -227,8 +228,7 @@ Point* Triangle::PointCW(const Point& point)
   } else if (&point == points_[2]) {
     return points_[1];
   }
-  assert(0);
-  return nullptr;
+  throw PointException{ point, "Could not determine PointCW" };
 }
 
 // The point counter-clockwise to given point
@@ -252,8 +252,10 @@ Triangle* Triangle::NeighborAcross(const Point& point)
     return neighbors_[0];
   } else if (&point == points_[1]) {
     return neighbors_[1];
+  } else if (&point == points_[2]) {
+    return neighbors_[2];
   }
-  return neighbors_[2];
+  throw PointException(point, "Could not find neighbor accross");
 }
 
 // The neighbor clockwise to given point
